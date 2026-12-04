@@ -166,10 +166,11 @@ dnresource.rcc (7z) → 7za x 解包 → 改 xml 颜色 + 重绘 png → 7za a �
 ## 目录
 
 ```
-scripts\   精简 / 还原 / 内核驱动开关 / 预构建包说明
+scripts\   精简 / 还原 / 内核驱动开关
 assets\    安装母本（506MB，被 .gitignore 排除，本地留存）
-docs\      皮肤实现细节
-build\     预构建工作区（stage 解包内容、payload、成品 exe，全部 .gitignore）
+docs\      皮肤实现细节（skin.md）+ 版本与安卓内核（版本与安卓内核.md）
+tools\     duitheme.py 改色引擎 / gen_stage_files.py 随包文件生成
+build\     预构建工作区，本地重建时才有（全部 .gitignore；走 CI 则不需要）
 _attic\    已被取代的旧脚本与调研记录，只作存档
 ```
 

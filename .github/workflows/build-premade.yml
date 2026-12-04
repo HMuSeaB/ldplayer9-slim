@@ -133,7 +133,9 @@ jobs:
             7z x "$rcc" -o"$work" -y > /dev/null
             ( cd "$work" && python3 "$ROOT/tools/duitheme.py" --dir . --apply )
             rm -f "$rcc"
-            ( cd "$work" && 7z a -t7z -m0=lzma2 -mx=5 -bd "$rcc" -- * > /dev/null )
+            # 7z 对无关紧要的警告也返回 1，所以这里不靠退出码，靠 7z t 验完整性
+            ( cd "$work" && 7z a -t7z -m0=lzma2 -mx=5 -bd "$rcc" -- * > /dev/null ) || true
+            7z t "$rcc" > /dev/null || { echo "rcc 打包损坏: $rcc"; exit 1; }
             rm -rf "$work"
             echo "  已生成  $(basename "$rcc")  $(stat -c %s "$rcc") bytes"
           }
@@ -161,8 +163,13 @@ jobs:
 
           # 128MB 字典很吃内存，线程数压在 2，避免 32 位工具那种分配失败
           echo "压缩中（1.6GB 载荷，几分钟）..."
-          ( cd stage && time 7z a -t7z -m0=lzma2:d=27 -mx=7 -ms=on -mmt=2 \
-              -- "$GITHUB_WORKSPACE/payload.7z" -- * > /dev/null )
+          ( cd stage && time 7z a -t7z -m0=lzma2:d=27 -mx=7 -ms=on -mmt=2 -bd \
+              -- "$GITHUB_WORKSPACE/payload.7z" * )
+
+          # 7z 对「空通配符」之类的警告会返回 1，所以不看退出码，看产物
+          test -f payload.7z || { echo "payload.7z 没生成"; exit 1; }
+          echo "payload.7z = $(stat -c %s payload.7z) bytes"
+          test "$(stat -c %s payload.7z)" -gt 100000000 || { echo "payload.7z 太小，压缩没成功"; exit 1; }
 
           cat sfx_stub.bin payload.7z > "dist/$OUT_EXE"
           echo "--- 成品 ---"

@@ -1,0 +1,211 @@
+name: build-premade
+
+# 在云端把「母本」重新封装成「精简 + 深色」预构建包。
+# 全部计算在 GitHub Runner 上完成，本地只需要把母本上传到 Release 一次。
+#
+#   输入  Release 资产（506MB 母本，绿色去广告版）
+#   输出  Release 资产  雷电模拟器9(64)-9.2.00.0-精简深色版.exe
+#
+# 注意：母本的资产名在不同上传端可能被码页吃掉中文，因此这里不认名字，
+# 只按「容量 + SHA256」定位输入文件。重跑安全，输出用 --clobber 覆盖。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag（留空用 v9.2.00.0）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  OUT_EXE: 雷电模拟器9(64)-9.2.00.0-精简深色版.exe
+  BASE_EXE: 雷电模拟器9(64)-9.2.00.0去广告-色版.exe
+  # 母本指纹，防止哪天 Release 上的文件被换掉却没人发现
+  BASE_SHA256: 86b4c34a589fe154db3c9d94feea858dd7cce49ebca160eb79b0d6fcfe438a31
+  BASE_SIZE: '530664263'
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+
+    steps:
+      - name: 取仓库
+        uses: actions/checkout@v4
+
+      - name: 准备工具
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full curl
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet numpy pillow
+          7z | head -3
+          python3 -c "import numpy, PIL; print('numpy', numpy.__version__, '/ pillow', PIL.__version__)"
+          echo "--- 资源 ---"
+          free -m | head -2
+          df -h / | tail -1
+
+      - name: 取母本并校验
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || 'v9.2.00.0' }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets dist
+          REPO="$GITHUB_REPOSITORY"
+
+          RID="$(gh api "repos/$REPO/releases?per_page=100" \
+                  --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)"
+          test -n "$RID" || { echo "找不到 tag=$TAG 的 Release"; exit 1; }
+          echo "release id = $RID"
+
+          AID="$(gh api "repos/$REPO/releases/$RID/assets" \
+                  --jq ".[] | select(.size==$BASE_SIZE) | .id" | head -1)"
+          test -n "$AID" || { echo "Release 里没有 $BASE_SIZE 字节的资产"; \
+                              gh api "repos/$REPO/releases/$RID/assets" --jq '.[] | "\(.id) \(.size) \(.name)"'; exit 1; }
+          echo "base asset id = $AID"
+
+          curl -sSL --fail --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+               -H "Accept: application/octet-stream" \
+               "https://api.github.com/repos/$REPO/releases/assets/$AID" -o assets/base.exe
+
+          echo "下载完成：$(stat -c %s assets/base.exe) bytes"
+          echo "校验指纹 ..."
+          echo "$BASE_SHA256  assets/base.exe" | sha256sum -c -
+
+      - name: 解包母本
+        run: |
+          set -euo pipefail
+          7z x assets/base.exe -ostage -y > /dev/null
+          echo "解包后：$(du -sh stage | cut -f1)"
+          find stage -maxdepth 1 -mindepth 1
+
+      - name: 精简
+        run: |
+          set -euo pipefail
+          cd stage
+          REMOVE=(
+            "LDPlayer9/ldinst_0900016000.exe"
+            "LDPlayer9/update"
+            "LDPlayer9/ldplayerpartner.exe"
+            "LDPlayer9/ld2965.exe"
+            "LDPlayer9/ld6308.exe"
+            "LDPlayer9/ldplayerpartner.7z"
+            "LDPlayer9/partner"
+            "LDPlayer9/partnername.data"
+            "LDPlayer9/LDQQMiniGame.exe"
+            "ldmutiplayer/ldmnq32.exe"
+            "LDPlayer9/ldmutiplayer/ldmnq32.exe"
+          )
+          for p in "${REMOVE[@]}"; do
+            if [ -e "$p" ]; then
+              echo "  移除  $p  ($(du -sh "$p" | cut -f1))"
+              rm -rf "$p"
+            else
+              echo "  跳过  $p  (母本里本就没有)"
+            fi
+          done
+
+      - name: 换深色皮肤
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE"
+
+          MAIN="stage/LDPlayer9/dnresource.rcc"
+          MULTI="stage/LDPlayer9/ldmutiplayer/dnresource.rcc"
+          test -f "$MAIN"  || { echo "缺少 $MAIN";  exit 1; }
+          test -f "$MULTI" || { echo "缺少 $MULTI"; exit 1; }
+
+          # 原版先留一份，随包发给用户，让他们随时能退回官方外观
+          mkdir -p stage/_原版皮肤备份
+          cp "$MAIN"  stage/_原版皮肤备份/dnresource.rcc
+          cp "$MULTI" stage/_原版皮肤备份/dnresource.multiplayer.rcc
+
+          themify() {
+            local rcc work
+            rcc="$(realpath "$1")"
+            work="$(mktemp -d)"
+            7z x "$rcc" -o"$work" -y > /dev/null
+            ( cd "$work" && python3 "$ROOT/tools/duitheme.py" --dir . --apply )
+            rm -f "$rcc"
+            ( cd "$work" && 7z a -t7z -m0=lzma2 -mx=5 -bd "$rcc" -- * > /dev/null )
+            rm -rf "$work"
+            echo "  已生成  $(basename "$rcc")  $(stat -c %s "$rcc") bytes"
+          }
+
+          themify "$MAIN"
+          themify "$MULTI"
+
+          echo "--- 皮肤包指纹 ---"
+          sha256sum "$MAIN" "$MULTI"
+
+      - name: 随包说明与还原脚本
+        run: python3 tools/gen_stage_files.py stage
+
+      - name: 重新封装 SFX
+        run: |
+          set -euo pipefail
+          BASE="assets/base.exe"
+
+          # SFX 壳 = 母本里 7z 数据块之前的那一段
+          OFFSET="$(7z l "$BASE" | sed -n 's/^Offset = //p' | head -1 | tr -dc '0-9')"
+          test -n "$OFFSET" || { echo "没解析出 Offset"; exit 1; }
+          echo "SFX 壳长度 = $OFFSET"
+          head -c "$OFFSET" "$BASE" > sfx_stub.bin
+          test "$(stat -c %s sfx_stub.bin)" = "$OFFSET"
+
+          # 128MB 字典很吃内存，线程数压在 2，避免 32 位工具那种分配失败
+          echo "压缩中（1.6GB 载荷，几分钟）..."
+          ( cd stage && time 7z a -t7z -m0=lzma2:d=27 -mx=7 -ms=on -mmt=2 \
+              -- "$GITHUB_WORKSPACE/payload.7z" -- * > /dev/null )
+
+          cat sfx_stub.bin payload.7z > "dist/$OUT_EXE"
+          echo "--- 成品 ---"
+          ls -l "dist/$OUT_EXE"
+          7z l "dist/$OUT_EXE" | head -14
+          df -h / | tail -1
+
+      - name: 自检
+        run: |
+          set -euo pipefail
+          7z l "dist/$OUT_EXE" > listing.txt
+          grep -q "Type = 7z" listing.txt
+          for want in "LDPlayer9" "_原版皮肤备份" "说明.txt" "还原原版皮肤.bat" "dnplayer.exe"; do
+            grep -qF "$want" listing.txt || { echo "缺少条目: $want"; exit 1; }
+          done
+          for bad in "ldplayerpartner" "ld2965" "partnername.data" "LDQQMiniGame"; do
+            if grep -qF "$bad" listing.txt; then echo "残留未清除: $bad"; exit 1; fi
+          done
+          echo "自检通过"
+
+      - name: 写校验文件
+        run: |
+          set -euo pipefail
+          cd dist
+          printf '%s  %s\n' "$(sha256sum "$OUT_EXE" | cut -d' ' -f1)" "$OUT_EXE" > SHA256SUMS.txt
+          printf '%s  %s\n' "$BASE_SHA256" "$BASE_EXE  (母本/输入)" >> SHA256SUMS.txt
+          echo "构建时间: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 发布到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || 'v9.2.00.0' }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" "dist/$OUT_EXE" --clobber
+          gh release upload "$TAG" "dist/SHA256SUMS.txt" --clobber
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.size)\t\(.name)"'
+
+      - name: 留存构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: premade
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error

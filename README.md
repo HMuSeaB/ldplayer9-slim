@@ -5,8 +5,49 @@
 - **精简**：移走 1.5 GB 推广组件与冗余安装包，全程移动不删除，一条命令还原
 - **皮肤**：把整套 DuiLib 界面换成深色（深夜蓝黑 + 青色高亮），同样可一键还原
 - **驱动开关**：蓝屏排查用的成对开关（结论是雷电无责，留着备用）
+- **预构建包**：不想跑脚本的，直接下 Release 里已经精简 + 换好肤的安装器
 
 目标环境：雷电模拟器 **9.2.0.0** 绿色版（主程序为官方签名，外围推广组件由绿化包移除），Windows 10/11。
+
+---
+
+## 预构建包（不跑脚本，双击就完）
+
+如果你只是想要一个装完就干净、就深色的雷电，不用碰下面任何命令：
+
+| 文件 | 说明 |
+|---|---|
+| `雷电模拟器9(64)-9.2.00.0去广告-色版.exe` | **母本**。423Down 重打包的去广告绿化安装器，本仓库所有操作的对象 |
+| `雷电模拟器9(64)-9.2.00.0-精简深色版.exe` | **预构建**。母本 + 精简清单 + 深色皮肤，用原 SFX 外壳重封装，解压即用 |
+
+两个都在 Release 里。预构建包已经做完：
+
+- 删掉 `ldplayerpartner.exe` / `ld2965.exe` / `partner\` / `partnername.data`（装完不会冒广告窗）
+- 主程序和「雷电多开器」两处 `dnresource.rcc` 换成深色皮肤
+- 附带 `说明.txt`，以及 `还原原版皮肤.bat` + `_原版皮肤备份\`，随时回官方外观
+
+本机复现这一步：
+
+```
+scripts\制作预构建包.md      说明了完整流程
+build\gen_stage_files.py     生成随包说明与还原脚本
+```
+
+重建要点：取母本前 106,956 字节做 SFX 壳（`Offset = 106956`），
+改完 `stage\` 后用 `7za a -t7z -m0=lzma2:d=27 -mx=7 -mmt=2` 重新压，
+再 `cat 壳 payload.7z > 成品.exe`。32 位 `7za.exe` 用 `-mmt=2`，线程多了会
+`Can't allocate required memory!`（128 MB 字典 × 多线程超出 4 GB 地址空间）。
+
+### 在云端跑
+
+整条链已经做成了 GitHub Actions（[.github/workflows/build-premade.yml](.github/workflows/build-premade.yml)），
+本机不参与压缩——1.6 GB 载荷的 LZMA2 `d=27` 很吃内存，跑在本机上会拖垮正在开的模拟器。
+
+1. 仓库 **Actions → build-premade → Run workflow**
+2. 它自己从 Release 取母本、`sha256sum -c` 验指纹、解包、精简、换肤、重封装
+3. 产物 `雷电模拟器9(64)-9.2.00.0-精简深色版.exe` 直接以 `--clobber` 传回 Release
+
+母本只需上传一次（506 MB）；之后换配色、调精简清单、改说明，都只改仓库里的小文件重跑即可。
 
 ---
 
@@ -87,7 +128,7 @@ SC CONFIG LDPlayerSvr start= disabled
 
 雷电 9 的界面是 **DuiLib**（`xml` 布局 + `png` 九宫格贴图），全部塞在 `dnresource.rcc` 里。而这个 `.rcc` 就是个普通 **7z 包**（LZMA2，签名 `37 7A BC AF 27 1C`），没有签名校验——所以改皮肤不需要碰二进制。
 
-皮肤脚本不进仓库（它依赖本机生成的包），完整实现见 [docs/skin.md](docs/skin.md)。核心流程：
+引擎在 `tools\duitheme.py`（numpy + Pillow），实现细节见 [docs/skin.md](docs/skin.md)。核心流程：
 
 ```
 dnresource.rcc (7z) → 7za x 解包 → 改 xml 颜色 + 重绘 png → 7za a 重新打包 → 覆盖回去
@@ -123,9 +164,10 @@ dnresource.rcc (7z) → 7za x 解包 → 改 xml 颜色 + 重绘 png → 7za a �
 ## 目录
 
 ```
-scripts\   精简 / 还原 / 内核驱动开关
+scripts\   精简 / 还原 / 内核驱动开关 / 预构建包说明
 assets\    安装母本（506MB，被 .gitignore 排除，本地留存）
 docs\      皮肤实现细节
+build\     预构建工作区（stage 解包内容、payload、成品 exe，全部 .gitignore）
 _attic\    已被取代的旧脚本与调研记录，只作存档
 ```
 

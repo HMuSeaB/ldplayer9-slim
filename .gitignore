@@ -1,0 +1,8 @@
+# 预构建工作区：解包内容、中间产物、成品 exe（几百 MB，绝不进 git）
+build/
+payload.7z
+sfx_stub.bin
+stub_offset.txt
+
+# 本地草稿的 Release 说明
+.release-notes.md

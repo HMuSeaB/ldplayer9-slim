@@ -1,0 +1,4 @@
+# .bat / .reg 是 GBK 编码 + CRLF，git 不做编码或行尾转换
+*.bat -text
+*.reg -text
+*.exe -text

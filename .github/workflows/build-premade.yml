@@ -21,7 +21,11 @@ permissions:
   contents: write
 
 env:
-  OUT_EXE: 雷电模拟器9(64)-9.2.00.0-精简深色版.exe
+  # GitHub 会清洗 Release 资产名：非 ASCII 字符一律剥掉，( ) 换成 .
+  # 「雷电模拟器9(64)-9.2.00.0-精简深色版.exe」会被存成「9.64.-9.2.00.0-.exe」。
+  # 所以文件名只能 ASCII，中文显示名走 label（发布后 PATCH 上去）。
+  OUT_EXE: ldplayer9-9.2.00.0-slim-dark.exe
+  OUT_LABEL: 雷电模拟器9(64)-9.2.00.0-精简深色版.exe（精简 · 深色皮肤 · 双击即用）
   BASE_EXE: 雷电模拟器9(64)-9.2.00.0去广告-色版.exe
   # 母本指纹，防止哪天 Release 上的文件被换掉却没人发现
   BASE_SHA256: 86b4c34a589fe154db3c9d94feea858dd7cce49ebca160eb79b0d6fcfe438a31
@@ -188,6 +192,9 @@ jobs:
           for bad in "ldplayerpartner" "ld2965" "partnername.data" "LDQQMiniGame"; do
             if grep -qF "$bad" listing.txt; then echo "残留未清除: $bad"; exit 1; fi
           done
+          # 只解析清单还不够，整包解一遍 CRC 才知道数据是不是真的完整
+          echo "全量解压校验（1.6GB，约两分钟）..."
+          7z t "dist/$OUT_EXE" | tail -4
           echo "自检通过"
 
       - name: 写校验文件
@@ -207,7 +214,30 @@ jobs:
           set -euo pipefail
           gh release upload "$TAG" "dist/$OUT_EXE" --clobber
           gh release upload "$TAG" "dist/SHA256SUMS.txt" --clobber
-          gh release view "$TAG" --json assets --jq '.assets[] | "\(.size)\t\(.name)"'
+
+          # 资产名被 GitHub 清洗成 ASCII 了，中文显示名补到 label 上
+          RID="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                  --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)"
+
+          # 清掉早先几次跑出来的、名字被清洗成「9.64.…」的旧产物
+          # 母本同样是「9.64.…」，靠体积区分，绝不误删
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RID/assets" \
+            --jq ".[] | select(.name|startswith(\"9.64.\")) | select(.size != $BASE_SIZE) | .id" |
+          while read -r old; do
+            [ -n "$old" ] || continue
+            echo "删除旧的被清洗名产物: asset $old"
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old"
+          done
+
+          AID="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RID/assets" \
+                  --jq ".[] | select(.name==\"$OUT_EXE\") | .id" | head -1)"
+          if [ -n "$AID" ]; then
+            printf '{"label":"%s"}' "$OUT_LABEL" > label.json
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$AID" --input label.json > /dev/null
+            echo "已设置显示名 label"
+          fi
+
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.size)\t\(.name)\t\(.label)"'
 
       - name: 留存构建产物
         uses: actions/upload-artifact@v4
